@@ -3853,3 +3853,109 @@ describe("backticks and code spans (CommonMark)", () => {
     });
   });
 });
+
+describe("tables nested in steps", () => {
+  const roundTrip = (markdown: string) =>
+    blocksToMarkdown(markdownToBlocks(markdown) as CustomEditorBlock[]);
+
+  const numbered = [
+    "### Steps",
+    "1. table",
+    "",
+    "    | 1 | 2 |",
+    "    | --- | --- |",
+    "    | 1.1 | 2.1 |",
+    "    | 1.1 | 2.2 |",
+    "",
+    "2. steps 2",
+    "3. step 3",
+  ].join("\n");
+
+  it("keeps an indented table inside its step", () => {
+    const blocks = markdownToBlocks(numbered);
+    expect(blocks.map((block) => block.type)).toEqual(["heading", "testStep", "testStep", "testStep"]);
+    expect(blocks[1].children?.map((block) => block.type)).toEqual(["paragraph", "table", "paragraph"]);
+  });
+
+  it("round-trips the indent and the numbering", () => {
+    expect(roundTrip(numbered)).toBe(numbered);
+  });
+
+  it("keeps both after the next step is edited", () => {
+    const blocks = markdownToBlocks(numbered) as CustomEditorBlock[];
+    (blocks[2].props as any).stepTitle = "steps 2.2";
+    expect(blocksToMarkdown(blocks)).toBe(numbered.replace("2. steps 2", "2. steps 2.2"));
+  });
+
+  it("round-trips a table with no blank lines around it, in a bullet step", () => {
+    const markdown = [
+      "### Steps",
+      "* one",
+      "  data",
+      "  *Expected result*: ok",
+      "    | a | b |",
+      "    | --- | --- |",
+      "    | c | d |",
+      "* two",
+    ].join("\n");
+    const blocks = markdownToBlocks(markdown);
+    expect(blocks).toHaveLength(3);
+    expect(blocks[1].props).toMatchObject({ stepTitle: "one", stepData: "data", expectedResult: "ok" });
+    expect(roundTrip(markdown)).toBe(markdown);
+  });
+
+  it("keeps indented content after the table in the same step", () => {
+    const markdown = [
+      "### Steps",
+      "1. one",
+      "",
+      "    | a | b |",
+      "    | --- | --- |",
+      "    | c | d |",
+      "",
+      "    note",
+      "",
+      "    ```js",
+      "    if (x) {",
+      "      y()",
+      "    }",
+      "    ```",
+      "2. two",
+      "",
+      "after",
+    ].join("\n");
+    expect(markdownToBlocks(markdown).map((block) => block.type)).toEqual([
+      "heading", "testStep", "testStep", "paragraph", "paragraph",
+    ]);
+    expect(roundTrip(markdown)).toBe(markdown);
+  });
+
+  it("accepts a tab indent and the minimum indent for the marker", () => {
+    for (const indent of ["\t", "   "]) {
+      const markdown = numbered.replace(/^ {4}\|/gm, () => `${indent}|`);
+      expect(roundTrip(markdown)).toBe(numbered);
+    }
+  });
+
+  it("indents a table under a three-digit step past its marker", () => {
+    const steps = Array.from({ length: 100 }, (_, i) => `${i + 1}. s`);
+    const markdown = ["### Steps", ...steps, "     | a | b |", "     | --- | --- |", "101. last"].join("\n");
+    expect(roundTrip(markdown)).toBe(markdown);
+  });
+
+  it("leaves the blank line after the last step's table at the top level", () => {
+    const markdown = ["### Steps", "1. one", "    | a | b |", "    | --- | --- |", "", "## Next"].join("\n");
+    expect(markdownToBlocks(markdown).map((block) => block.type)).toEqual([
+      "heading", "testStep", "paragraph", "heading",
+    ]);
+    expect(roundTrip(markdown)).toBe(markdown);
+  });
+
+  it("still ends the list at a table that is not indented", () => {
+    const markdown = ["### Steps", "1. one", "", "| a | b |", "| --- | --- |", "", "1. two"].join("\n");
+    expect(markdownToBlocks(markdown).map((block) => block.type)).toEqual([
+      "heading", "testStep", "paragraph", "table", "paragraph", "testStep",
+    ]);
+    expect(roundTrip(markdown)).toBe(markdown);
+  });
+});

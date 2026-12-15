@@ -401,6 +401,19 @@ function serializeChildren(block: CustomEditorBlock, ctx: MarkdownContext): stri
   return serializeBlocks(block.children, childCtx);
 }
 
+// Four columns put content inside any step marker up to `99. `, without reaching
+// the five-plus columns past the marker that Markdown reads as a code block.
+const STEP_CHILD_INDENT = 4;
+
+// Blocks nested in a step (a table) are indented under its marker. Without the
+// indent Markdown ends the list there and restarts the numbering after it.
+function serializeStepChildren(children: CustomEditorBlock[], markerWidth: number): string[] {
+  const indent = " ".repeat(Math.max(STEP_CHILD_INDENT, markerWidth));
+  return serializeBlocks(children, { listDepth: 0, insideQuote: false })
+    .flatMap((line) => line.split("\n"))
+    .map((line) => (line.trim() ? indent + line : ""));
+}
+
 function serializeBlock(
   block: CustomEditorBlock,
   ctx: MarkdownContext,
@@ -607,9 +620,11 @@ function serializeBlock(
         hasOrderedMarker(dataSegments) ||
         hasOrderedMarker(expectedSegments);
 
-      if (normalizedTitle.length > 0 || hasContent) {
-        const listStyle = (block.props as any).listStyle ?? "bullet";
-        const prefix = listStyle === "ordered" ? `${(stepIndex ?? 0) + 1}.` : "*";
+      const children = (block.children ?? []) as CustomEditorBlock[];
+      const listStyle = (block.props as any).listStyle ?? "bullet";
+      const prefix = listStyle === "ordered" ? `${(stepIndex ?? 0) + 1}.` : "*";
+
+      if (normalizedTitle.length > 0 || hasContent || children.length > 0) {
         lines.push(
           normalizedTitle.length > 0
             ? `${prefix} ${renderStepSegments(titleSegments, escapeDots)}`
@@ -644,6 +659,7 @@ function serializeBlock(
         }
       }
 
+      lines.push(...serializeStepChildren(children, prefix.length + 1));
       return lines;
     }
     case "table": {
@@ -1210,6 +1226,78 @@ function parseList(
 }
 
 
+const STEP_MARKER_REGEX = /^(?:[-*]|\d+[.)])(?:[ \t]{1,4}|$)/;
+
+/** Expands leading tabs to 4-column stops, as Markdown does. */
+function expandIndent(line: string): string {
+  const leading = line.match(/^[ \t]*/)![0];
+  if (!leading.includes("\t")) {
+    return line;
+  }
+  let width = 0;
+  for (const ch of leading) {
+    width += ch === "\t" ? 4 - (width % 4) : 1;
+  }
+  return " ".repeat(width) + line.slice(leading.length);
+}
+
+// Parses a table that is indented into the step's content, plus any indented
+// content after it, as the step's nested blocks. As in Markdown, a table that is
+// not indented past the marker ends the list and stays a top-level block.
+// `from` is the first line after the step's own text.
+function parseStepChildren(
+  lines: string[],
+  stepLine: number,
+  from: number,
+): { children: CustomPartialBlock[]; nextIndex: number } | null {
+  const step = expandIndent(lines[stepLine]);
+  const stepIndent = countIndent(step);
+  const markerWidth = step.slice(stepIndent).match(STEP_MARKER_REGEX)?.[0].length ?? 0;
+  const contentIndent = stepIndent + markerWidth;
+
+  let start = from;
+  while (start < lines.length && !lines[start].trim()) {
+    start += 1;
+  }
+  if (start >= lines.length || !isTableRowLine(lines[start]) || !isSeparatorRow(lines[start + 1] ?? "")) {
+    return null;
+  }
+  const tableIndent = countIndent(expandIndent(lines[start]));
+  if (tableIndent < contentIndent) {
+    return null;
+  }
+
+  let end = start;
+  let next = start;
+  while (next < lines.length) {
+    if (lines[next].trim()) {
+      if (countIndent(expandIndent(lines[next])) < contentIndent) {
+        break;
+      }
+      end = next + 1;
+    }
+    next += 1;
+  }
+  // Blank lines before another step belong to this one, so the steps stay
+  // adjacent and keep counting. Before anything else they are left to the caller.
+  if (next < lines.length && STEP_MARKER_REGEX.test(lines[next].trim())) {
+    end = next;
+  }
+
+  const body = lines.slice(start, end).map((raw) => {
+    const line = expandIndent(raw);
+    return line.slice(Math.min(countIndent(line), tableIndent));
+  });
+  const leadingBlanks = Array.from(
+    { length: start - from },
+    () => ({ type: "paragraph", content: [], children: [] }) as CustomPartialBlock,
+  );
+  return {
+    children: [...leadingBlanks, ...scanMarkdownBlocks(body.join("\n")).map(({ block }) => block)],
+    nextIndex: end,
+  };
+}
+
 function parseTestStep(
   lines: string[],
   index: number,
@@ -1454,6 +1542,11 @@ function parseTestStep(
     next = firstBlank;
   }
 
+  const nested = blockType === "testStep" ? parseStepChildren(lines, index, next) : null;
+  if (nested) {
+    next = nested.nextIndex;
+  }
+
   const stepData = stepDataLines
     .map((line) => line.trimEnd())
     .join("\n")
@@ -1491,7 +1584,7 @@ function parseTestStep(
   const parsedBlock: CustomPartialBlock = {
     type: blockType as any,
     props: blockProps as any,
-    children: [],
+    children: nested?.children ?? [],
   };
 
   return {

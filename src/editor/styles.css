@@ -408,6 +408,17 @@ html.dark .ProseMirror-selectednode .bn-file-name-with-icon {
   margin-top: calc(4px - var(--step-section-gap));
 }
 
+/* Blocks nested in a step (a table) line up with the step's fields, and
+   BlockNote's nesting line continues the step's timeline. */
+.bn-editor .node-testStep ~ .bn-block-group {
+  margin-left: calc(var(--step-number-size) + var(--step-column-gap));
+}
+
+.bn-editor .node-testStep ~ .bn-block-group > .bn-block-outer:not([data-prev-depth-changed])::before {
+  left: calc(var(--step-number-size) / -2 - var(--step-column-gap) - 0.5px);
+  border-left-color: var(--step-number-bg);
+}
+
 .bn-teststep__header {
   display: flex;
   align-items: center;
